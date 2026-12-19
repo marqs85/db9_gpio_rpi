@@ -40,6 +40,7 @@
 #include <linux/of.h>
 #include <linux/mutex.h>
 #include <linux/version.h>
+#include <linux/timer.h>
 #include <linux/slab.h>
 #include <asm/io.h>
 
@@ -462,7 +463,11 @@ static void db9_saturn(int port, struct input_dev *dev)
 #ifdef HAVE_TIMER_SETUP
 static void db9_timer(struct timer_list *t)
 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,16,0)
+	struct db9 *db9 = timer_container_of(db9, t, timer);
+#else
 	struct db9 *db9 = from_timer(db9, t, timer);
+#endif
 #else
 static void db9_timer(unsigned long private)
 {
@@ -675,8 +680,13 @@ static void db9_close(struct input_dev *dev)
 	struct db9 *db9 = input_get_drvdata(dev);
 
 	mutex_lock(&db9->mutex);
-	if (!--db9->used)
+	if (!--db9->used) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,15,0)
+		timer_delete_sync(&db9->timer);
+#else
 		del_timer_sync(&db9->timer);
+#endif
+	}
 
 	mutex_unlock(&db9->mutex);
 }
