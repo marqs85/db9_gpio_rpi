@@ -32,20 +32,23 @@ parameters. No warranty - use at your own risk.
 3. Connecting the joysticks
 
 RPi GPIO pinout: http://elinux.org/Rpi_Low-level_peripherals
-NOTE: the driver does not use pins which are assigned different GPIO IDs on
-different revision boards, so checking of board revision is not required.
+The original RetroPie layout avoids GPIO IDs that differ between early board
+revisions. The BMC64 layout requires a 40-pin GPIO header.
 
 The available GPIOs are divided into 2 ports, PORT1 and PORT2. Both use 7 data
 pins, which are listed below:
 
-Button/Function     PORT1 GPIO ID        PORT2 GPIO ID
-UP                  4                    15
-DOWN                7                    17
-LEFT                8                    18
-RIGHT               9                    22
-FIRE1               10                   23
-FIRE2 / SELECT1     11                   24
-FIRE3 / SELECT0     14                   25
+BCM GPIO numbers (not physical header pin numbers):
+
+Button/Function     RetroPie             BMC64
+                    PORT1   PORT2        PORT1   PORT2
+UP                  4       15           17      5
+DOWN                7       17           18      6
+LEFT                8       18           27      12
+RIGHT               9       22           22      13
+FIRE1               10      23           23      19
+FIRE2 / SELECT1     11      24           11      24
+FIRE3 / SELECT0     14      25           14      25
 
 Pins P1-01 (3.3V) and P1-06 (GND) are used as common power and ground for
 all joysticks. These supplies are also available on a few other pins (see
@@ -203,7 +206,30 @@ configure the driver to be loaded on startup, add the driver name and joystick
 map to /etc/modules (e.g. "db9_gpio_rpi map=4,7")
 
 
-4.2 Testing the joysticks
+4.2 Selecting the GPIO layout
+
+The optional gpio_layout module parameter selects the GPIO assignments:
+
+    0 = original RetroPie wiring (default)
+    1 = BMC64-compatible wiring
+
+For example, for two single-button joysticks wired according to BMC64:
+
+# modprobe --first-time db9_gpio_rpi map=1,1 gpio_layout=1
+
+The map parameter continues to select controller types independently.
+The layout cannot be changed while the module is loaded. Close applications
+using the driver and unload it before selecting a different layout. Power
+off the Pi before rewiring. Ensure the adapter supports the selected controller
+type and GPIO signal directions.
+
+For persistent configuration, add gpio_layout=1 to the existing module
+options in /etc/modprobe.d/, for example:
+
+    options db9_gpio_rpi map=1,1 gpio_layout=1
+
+
+4.3 Testing the joysticks
 # apt-get install joystick
 # jstest /dev/input/jsX
     where X corresponds to the pad index (0-1)
