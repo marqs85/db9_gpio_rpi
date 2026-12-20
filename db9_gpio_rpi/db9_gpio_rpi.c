@@ -37,8 +37,10 @@
 #include <linux/init.h>
 #include <linux/input.h>
 #include <linux/of_device.h>
+#include <linux/of.h>
 #include <linux/mutex.h>
 #include <linux/version.h>
+#include <linux/timer.h>
 #include <linux/slab.h>
 #include <asm/io.h>
 
@@ -80,41 +82,48 @@ static u32 db9_bcm_model;
 #define HAVE_TIMER_SETUP
 #endif
 
-enum pad_gpios {
-	PORT1_PIN1_GPIO = 4,
-	PORT1_PIN2_GPIO = 7,
-	PORT1_PIN3_GPIO = 8,
-	PORT1_PIN4_GPIO = 9,
-	PORT1_PIN5_GPIO = 10,
-	PORT1_PIN6_GPIO = 11,
-	PORT1_PIN7_GPIO = 14,
-	PORT2_PIN1_GPIO = 15,
-	PORT2_PIN2_GPIO = 17,
-	PORT2_PIN3_GPIO = 18,
-	PORT2_PIN4_GPIO = 22,
-	PORT2_PIN5_GPIO = 23,
-	PORT2_PIN6_GPIO = 24,
-	PORT2_PIN7_GPIO = 25
+/* GPIO layouts (BCM GPIO numbers): 0 = RetroPie, 1 = BMC64 */
+static int gpio_layout;
+module_param(gpio_layout, int, 0444);
+MODULE_PARM_DESC(gpio_layout, "GPIO layout: 0=RetroPie (default), 1=BMC64");
+
+static const unsigned char gpio_layouts[][DB9_MAX_DEVICES][MAX_PORT_GPIO] = {
+	/* RetroPie */
+	{
+		{ 4, 7, 8, 9, 10, 11, 14 },
+		{ 15, 17, 18, 22, 23, 24, 25 }
+	},
+	/* BMC64 */
+	{
+		{ 17, 18, 27, 22, 23, 11, 14 },
+		{ 5, 6, 12, 13, 19, 24, 25 }
+	}
 };
 
-/* Port gpio IDs */
-static const unsigned char gpio_id[DB9_MAX_DEVICES][MAX_PORT_GPIO] = { { PORT1_PIN1_GPIO, PORT1_PIN2_GPIO, PORT1_PIN3_GPIO, PORT1_PIN4_GPIO, PORT1_PIN5_GPIO, PORT1_PIN6_GPIO, PORT1_PIN7_GPIO },
-																		{ PORT2_PIN1_GPIO, PORT2_PIN2_GPIO, PORT2_PIN3_GPIO, PORT2_PIN4_GPIO, PORT2_PIN5_GPIO, PORT2_PIN6_GPIO, PORT2_PIN7_GPIO } };
-/* Port status bits */
-static const unsigned long psb[DB9_MAX_DEVICES][MAX_PORT_GPIO] = { { (1<<PORT1_PIN1_GPIO),
-																	(1<<PORT1_PIN2_GPIO),
-																	(1<<PORT1_PIN3_GPIO),
-																	(1<<PORT1_PIN4_GPIO),
-																	(1<<PORT1_PIN5_GPIO),
-																	(1<<PORT1_PIN6_GPIO),
-																	(1<<PORT1_PIN7_GPIO) },
-																{ (1<<PORT2_PIN1_GPIO),
-																	(1<<PORT2_PIN2_GPIO),
-																	(1<<PORT2_PIN3_GPIO),
-																	(1<<PORT2_PIN4_GPIO),
-																	(1<<PORT2_PIN5_GPIO),
-																	(1<<PORT2_PIN6_GPIO),
-																	(1<<PORT2_PIN7_GPIO) } };
+/* Port GPIO IDs and status bit masks */
+static unsigned char gpio_id[DB9_MAX_DEVICES][MAX_PORT_GPIO];
+static unsigned long psb[DB9_MAX_DEVICES][MAX_PORT_GPIO];
+
+static int __init db9_init_gpio_layout(void)
+{
+	int port, pin;
+
+	if (gpio_layout < 0 || (unsigned int)gpio_layout >= ARRAY_SIZE(gpio_layouts)) {
+		pr_err("Invalid GPIO layout: %d (expected 0 or 1)\n", gpio_layout);
+		return -EINVAL;
+	}
+
+	for (port = 0; port < DB9_MAX_DEVICES; port++) {
+		for (pin = 0; pin < MAX_PORT_GPIO; pin++) {
+			gpio_id[port][pin] = gpio_layouts[gpio_layout][port][pin];
+			psb[port][pin] = 1UL << gpio_id[port][pin];
+		}
+	}
+
+	pr_info("Using %s GPIO layout\n",
+		gpio_layout == 1 ? "BMC64" : "RetroPie");
+	return 0;
+}
 
 struct db9_config {
 	int args[DB9_MAX_DEVICES];
@@ -454,7 +463,11 @@ static void db9_saturn(int port, struct input_dev *dev)
 #ifdef HAVE_TIMER_SETUP
 static void db9_timer(struct timer_list *t)
 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,16,0)
+	struct db9 *db9 = timer_container_of(db9, t, timer);
+#else
 	struct db9 *db9 = from_timer(db9, t, timer);
+#endif
 #else
 static void db9_timer(unsigned long private)
 {
@@ -667,8 +680,13 @@ static void db9_close(struct input_dev *dev)
 	struct db9 *db9 = input_get_drvdata(dev);
 
 	mutex_lock(&db9->mutex);
-	if (!--db9->used)
+	if (!--db9->used) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,15,0)
+		timer_delete_sync(&db9->timer);
+#else
 		del_timer_sync(&db9->timer);
+#endif
+	}
 
 	mutex_unlock(&db9->mutex);
 }
@@ -875,6 +893,12 @@ static void db9_remove(struct db9 *db9)
 
 static int __init db9_init(void)
 {
+	int err;
+
+	err = db9_init_gpio_layout();
+	if (err)
+		return err;
+
 	/* Get the BCM2708 peripheral address base */
 	db9_bcm2708_peri_base = db9_bcm_peri_address_probe();
 	db9_bcm_model = db9_bcm_model_probe();
